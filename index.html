@@ -53,6 +53,31 @@ h2 { font-size:20px; margin:28px 0 0; }
 #savebox select, #savebox input { background:var(--bg); font-size:16px; }
 #savebox .go { display:flex; flex-wrap:wrap; gap:12px; }
 .danger { background:var(--bad); border-color:var(--bad); color:#2a0a05; }
+#song { margin:20px 0 0; padding:16px 20px; background:var(--panel); border-radius:12px; }
+#song h2 { margin:0; overflow-wrap:anywhere; }
+#song .bar { display:flex; flex-wrap:wrap; gap:12px; align-items:center; margin-top:14px; }
+#song .bar label { display:flex; gap:8px; align-items:center; color:var(--dim); font-size:14px; }
+#song input[type=text], #song select { font:inherit; font-size:16px; color:var(--text); background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:8px 10px; min-height:44px; }
+#song input[type=text] { width:92px; font-variant-numeric:tabular-nums; }
+#song input[type=text][aria-invalid=true] { border-color:var(--bad); }
+#song input[type=range] { accent-color:var(--accent); }
+#clock { font-variant-numeric:tabular-nums; min-width:128px; }
+#looponoff[aria-pressed=true] { background:var(--accent); border-color:var(--accent); color:#1b1405; }
+#line { position:relative; height:66px; margin-top:16px; }
+#line .track, #region { position:absolute; top:26px; height:40px; border-radius:6px; }
+#line .track { left:0; right:0; background:var(--bg); border:1px solid var(--line); }
+#region { background:#6b4c1c; }
+#region.off { background:#3a3f47; }
+#ticks i { position:absolute; top:22px; width:2px; height:44px; margin-left:-1px; background:var(--text); }
+#ticks span { position:absolute; top:0; font-size:13px; line-height:20px; transform:translateX(-50%); white-space:nowrap; }
+#seek { position:absolute; left:0; top:26px; width:100%; height:40px; margin:0; appearance:none; -webkit-appearance:none; background:none; cursor:pointer; }
+#seek::-webkit-slider-runnable-track { height:40px; }
+#seek::-webkit-slider-thumb { -webkit-appearance:none; width:4px; height:40px; background:var(--accent); border-radius:2px; }
+#marks { list-style:none; margin:4px 0 0; padding:0; }
+#marks li { display:flex; flex-wrap:wrap; gap:10px; align-items:center; padding:10px 0; border-top:1px solid var(--line); }
+#marks select { flex:1 1 200px; min-width:0; max-width:320px; }
+#sstatus { margin:14px 0 0; min-height:24px; color:var(--dim); }
+#sstatus.bad { color:var(--bad); }
 [hidden] { display:none !important; }
 .note { color:var(--dim); font-size:14px; margin:12px 0 0; }
 #status { min-height:24px; margin:16px 0 0; color:var(--dim); }
@@ -77,6 +102,32 @@ h2 { font-size:20px; margin:28px 0 0; }
     </div>
     <p id="warn"></p>
     <div class="go"><button id="confirm" class="danger">Sovrascrivi</button><button id="cancel">Annulla</button></div>
+  </section>
+  <section id="song" aria-label="Brano">
+    <h2 id="stitle">Brano</h2>
+    <div class="bar">
+      <button id="pick">Scegli un brano…</button>
+      <input id="file" type="file" accept="audio/*,.mp3,.wav,.m4a,.aac" hidden>
+      <button id="play" class="primary" hidden>Play</button>
+      <span id="clock" hidden></span>
+      <label id="vol" hidden>Volume brano <input id="volume" type="range" min="0" max="100" value="80"></label>
+    </div>
+    <div id="deck" hidden>
+      <div id="line"><div class="track"></div><div id="region"></div><div id="ticks"></div><input id="seek" type="range" min="0" step="0.01" value="0" aria-label="Posizione nel brano"></div>
+      <div class="bar">
+        <button id="seta">Inizio qui (A)</button><input id="ta" type="text" aria-label="Inizio loop">
+        <button id="setb">Fine qui (B)</button><input id="tb" type="text" aria-label="Fine loop">
+        <button id="looponoff" aria-pressed="false">Loop</button>
+      </div>
+      <div class="bar">
+        <button id="addmark">Aggiungi cambio suono qui</button>
+        <label>Anticipo <input id="lead" type="range" min="0" max="4" step="0.1"> <span id="leadval"></span></label>
+      </div>
+      <ul id="marks" aria-label="Cambi suono"></ul>
+      <p class="note">L'anticipo fa partire il cambio prima del punto segnato, perché il Katana:GO impiega un paio di secondi. Regolalo a orecchio.</p>
+    </div>
+    <audio id="audio" preload="auto"></audio>
+    <p id="sstatus" role="status">Il file resta su questo dispositivo: non viene inviato da nessuna parte.</p>
   </section>
   <ul id="chain" aria-label="Catena effetti"></ul>
   <p class="note">Il LED accende e spegne l'effetto, il nome sottolineato apre i suoi parametri. L'ordine dei blocchi è indicativo<span id="chainno"></span>.</p>
@@ -460,6 +511,7 @@ async function loadNames() {
 }
 function listNames() {
   for (const id of ["mem", "target"]) $(id).replaceChildren(...names.map((t, n) => new Option(slotLabel(n) + "  " + t, n)));
+  drawMarks();
 }
 // Esegue un'operazione lunga con i comandi bloccati.
 async function exclusive(text, job) {
@@ -481,7 +533,10 @@ async function loadSlot(n) {
   }
   throw new Error("la memoria " + slotLabel(n) + " non si carica");
 }
-const changed = () => ALL.some(p => baseline[p.key] !== current[p.key]);
+// "kept": valori dell'ultimo suono salvato in un'altra memoria, che quindi non si perde.
+let kept = null;
+const values = () => ALL.map(p => current[p.key]).join();
+const changed = () => ALL.some(p => baseline[p.key] !== current[p.key]) && values() !== kept;
 function warnText() {
   const n = +$("target").value;
   $("warn").textContent = `La memoria ${slotLabel(n)} contiene «${names[n]}» e verrà sostituita dal suono attivo. Potrai annullare solo l'ultimo salvataggio.`;
@@ -500,7 +555,7 @@ async function save() {
     undo = { i, n, label: slotLabel(n) + " " + names[n], patch: old };
     try { localStorage.setItem("katana-undo", JSON.stringify(undo)); } catch {}
     await writePatch(i, sound);
-    names[n] = title; listNames();
+    names[n] = title; listNames(); kept = values();
     if (n === slot) { await put(BLOCKS.name.addr, sound[0]); await sleep(100); nameKey = null; await refresh(); }
     say(`Salvato in ${slotLabel(n)} come «${title}» e riletto: tutto corretto.`);
   });
@@ -586,6 +641,186 @@ $("copy").addEventListener("click", async () => {
   try { await navigator.clipboard.writeText(lines.join("\n")); say("Lettura copiata negli appunti: ora puoi incollarla nella chat."); }
   catch { say("Copia non riuscita: tieni la pagina in primo piano e riprova.", true); }
 });
+
+// ---- brano: lettore, loop A-B e cambi suono
+const audio = $("audio");
+let song = null;        // { id, a, b, loop, marks: [{ t, n, bank }] }, salvato per ogni file
+let lead = 2.4, applied = null, starting = false, scrub = false, url = null;
+try { lead = +(localStorage.getItem("katana-lead") ?? 2.4); } catch {}
+const clock = s => { const d = Math.round(s * 10); return Math.floor(d / 600) + ":" + String(Math.floor(d / 10) % 60).padStart(2, "0") + "." + d % 10; };
+const parseClock = t => { const m = /^\s*(?:(\d+):)?(\d+(?:[.,]\d+)?)\s*$/.exec(t); return m ? (+(m[1] ?? 0)) * 60 + +m[2].replace(",", ".") : NaN; };
+const tell = (text, bad) => { if ($("sstatus").textContent !== text) $("sstatus").textContent = text; $("sstatus").className = bad ? "bad" : ""; };
+const markId = m => m.t + "|" + m.n + "|" + m.bank;
+const looping = () => song.loop && song.b > song.a;
+function keep() { try { localStorage.setItem("katana-song:" + song.id, JSON.stringify(song)); } catch {} }
+
+// Il cambio che vale in un punto del brano: l'ultimo segnato prima.
+const markAt = t => song.marks.filter(m => m.n !== null && m.t <= t + 0.001).at(-1) ?? null;
+// Il cambio da chiedere adesso, guardando avanti dell'anticipo anche oltre la fine del loop.
+function due() {
+  const pos = audio.currentTime;
+  let t = pos + lead;
+  if (looping() && pos < song.b && t >= song.b) t = song.a + (t - song.b) % (song.b - song.a);
+  return markAt(t);
+}
+// Perche' ora non si puo' cambiare memoria (null = si puo').
+function obstacle(m) {
+  if (!online || bank === null) return "il Katana:GO non è collegato";
+  if (m.bank !== null && m.bank !== bank) return "è una memoria dell'altra modalità (chitarra o basso)";
+  if (!$("savebox").hidden) return "stai salvando un suono";
+  if (changed()) return "hai modifiche non salvate. Salvale o premi Torna ai valori di partenza";
+  return null;
+}
+async function switchTo(m) {
+  await exclusive("Carico la memoria " + slotLabel(m.n) + "…", async () => {
+    for (;;) {
+      applied = markId(m);
+      if (m.n !== slot) { await loadSlot(m.n); slot = m.n; }
+      const next = audio.paused ? null : due();   // nel frattempo il brano puo' aver superato un altro cambio
+      if (!next || markId(next) === applied || (next.bank !== null && next.bank !== bank)) break;
+      m = next;
+    }
+    nameKey = null;
+    if (!await refresh()) throw new Error("il Katana:GO non risponde");
+    say("Memoria " + slotLabel(slot) + " caricata.");
+    tell("Suono: " + slotLabel(slot) + " " + names[slot]);
+  });
+  if (slot !== m.n) tell("Il cambio a " + slotLabel(m.n) + " non è riuscito.", true);
+}
+function follow() {
+  const m = due();
+  if (!m || markId(m) === applied || busy || held) return;
+  const why = obstacle(m);
+  if (why) { if (m.n !== slot || !online) tell("Non passo a " + slotLabel(m.n) + ": " + why + ".", true); return; }
+  if (m.n === slot) { applied = markId(m); tell("Suono: " + slotLabel(slot) + " " + names[slot]); return; }
+  tell("Passo a " + slotLabel(m.n) + " " + names[m.n] + "…");
+  switchTo(m);
+}
+async function play() {
+  if (!audio.paused || starting) { starting = false; audio.pause(); drawSong(); return; }
+  if (audio.ended || (looping() && audio.currentTime >= song.b)) audio.currentTime = looping() ? song.a : 0;
+  applied = null;
+  const m = markAt(audio.currentTime);
+  try {
+    if (m && m.n !== slot && !busy && !obstacle(m)) {   // prima il suono giusto, poi il brano
+      starting = true; drawSong();
+      const unlock = audio.play(); audio.pause();       // su iPhone il play va chiesto durante il tocco
+      await unlock?.catch(() => {});
+      tell("Carico " + slotLabel(m.n) + " " + names[m.n] + ", poi parte il brano…");
+      await switchTo(m);
+      if (!starting) return;
+      starting = false;
+    }
+    await audio.play();
+  } catch (e) {
+    starting = false;
+    if (e.name !== "AbortError") tell("Il brano non è partito: premi di nuovo Play.", true);
+  }
+  drawSong();
+}
+function tick() {
+  if (!song) return;
+  if (!audio.paused) {
+    if (looping() && audio.currentTime >= song.b && !scrub) audio.currentTime = song.a;
+    if (!scrub) follow();
+  }
+  if (!scrub) $("seek").value = audio.currentTime;
+  $("clock").textContent = clock(audio.currentTime) + " / " + clock(audio.duration || 0);
+}
+function drawSong() {
+  if (!song) return;
+  const on = !audio.paused || starting, pct = t => 100 * t / audio.duration + "%";
+  $("play").textContent = on ? "Pausa" : "Play";
+  for (const [id, v] of [["ta", song.a], ["tb", song.b]]) { $(id).value = clock(v); $(id).removeAttribute("aria-invalid"); }
+  $("looponoff").setAttribute("aria-pressed", song.loop);
+  $("region").className = song.loop ? "" : "off";
+  $("region").hidden = !song.loop && song.a === 0 && song.b === audio.duration;
+  $("region").style.left = pct(song.a); $("region").style.width = pct(song.b - song.a);
+  $("lead").value = lead; $("leadval").textContent = lead.toFixed(1) + " s";
+  $("ticks").replaceChildren(...song.marks.flatMap(m => {
+    const i = document.createElement("i"), s = document.createElement("span");
+    i.style.left = pct(m.t); s.style.left = `clamp(14px, ${pct(m.t)}, calc(100% - 14px))`; s.textContent = m.n === null ? "?" : slotLabel(m.n);
+    return [i, s];
+  }));
+}
+// Campo con un tempo: accetta "1:23.4" oppure i secondi.
+function onTime(el, set) {
+  el.addEventListener("change", () => {
+    const t = parseClock(el.value);
+    if (!(t >= 0 && t <= audio.duration + 0.06)) { el.setAttribute("aria-invalid", true); tell("Scrivi un tempo come 1:23.4, entro la durata del brano.", true); return; }
+    el.removeAttribute("aria-invalid"); set(Math.min(t, audio.duration));
+  });
+}
+function drawMarks() {
+  if (!song) return;
+  song.marks.sort((x, y) => x.t - y.t);
+  $("marks").replaceChildren(...song.marks.map(m => {
+    const li = document.createElement("li"), time = document.createElement("input"), sel = document.createElement("select");
+    const go = document.createElement("button"), del = document.createElement("button"), other = m.bank !== null && bank !== null && m.bank !== bank;
+    time.type = "text"; time.value = clock(m.t); time.setAttribute("aria-label", "Tempo del cambio");
+    onTime(time, t => { m.t = t; edited(); });
+    sel.setAttribute("aria-label", "Memoria da caricare");
+    sel.append(new Option("Scegli la memoria…", ""));
+    for (let n = 0; n < SLOTS; n++) sel.append(new Option(slotLabel(n) + "  " + (other ? "(altra modalità)" : names[n] ?? ""), n));
+    sel.value = m.n ?? "";
+    sel.addEventListener("change", () => { m.n = sel.value === "" ? null : +sel.value; m.bank = bank; edited(); });
+    go.textContent = "Vai"; go.addEventListener("click", () => { audio.currentTime = m.t; tick(); });
+    del.textContent = "Elimina"; del.addEventListener("click", () => { song.marks.splice(song.marks.indexOf(m), 1); edited(); });
+    li.append(time, sel, go, del);
+    return li;
+  }));
+  drawSong();
+}
+function edited() {
+  keep(); drawMarks();
+  const m = song.marks.filter(x => x.n !== null), near = m.find((x, k) => k && x.n !== m[k - 1].n && x.t - m[k - 1].t < 4);
+  if (near) tell("Il cambio a " + clock(near.t) + " è a meno di 4 secondi dal precedente: potrebbe arrivare in ritardo.", true);
+  else tell("Salvato per questo brano.");
+}
+function setLoop(a, b) {
+  if (b - a < 0.5) { tell("La fine del loop deve venire almeno mezzo secondo dopo l'inizio.", true); drawSong(); return; }
+  song.a = a; song.b = b; keep(); drawSong(); tell("Loop da " + clock(a) + " a " + clock(b) + ".");
+}
+$("pick").addEventListener("click", () => $("file").click());
+$("file").addEventListener("change", () => {
+  const f = $("file").files[0];
+  if (!f) return;
+  audio.pause(); starting = false; song = null; applied = null;
+  for (const id of ["play", "clock", "deck", "vol"]) $(id).hidden = true;
+  if (url) URL.revokeObjectURL(url);
+  url = URL.createObjectURL(f); audio.src = url; audio.load();
+  $("file").value = "";
+  tell("Apro il brano…");
+  audio.onloadedmetadata = () => {
+    if (!isFinite(audio.duration)) { tell("Non riesco a leggere la durata di questo file: prova a convertirlo in MP3.", true); return; }
+    const id = f.name + "|" + f.size;
+    let old = null;
+    try { old = JSON.parse(localStorage.getItem("katana-song:" + id)); } catch {}
+    song = old ?? { id, a: 0, b: audio.duration, loop: false, marks: [] };
+    $("stitle").textContent = f.name.replace(/\.[^.]+$/, ""); $("pick").textContent = "Cambia brano…";
+    $("seek").max = audio.duration;
+    for (const x of ["play", "clock", "deck"]) $(x).hidden = false;
+    audio.volume = 0.5; $("vol").hidden = audio.volume !== 0.5;   // su iPhone il volume non si puo' cambiare da qui
+    audio.volume = $("volume").value / 100;
+    drawMarks(); tick();
+    tell(old ? "Brano aperto: ho ritrovato loop e cambi suono." : "Brano aperto.");
+  };
+});
+audio.addEventListener("error", () => { if (audio.getAttribute("src")) tell("Questo file non si apre. Vanno bene MP3, WAV e AAC senza protezione.", true); });
+audio.addEventListener("ended", () => { if (song && looping()) { audio.currentTime = song.a; audio.play().catch(() => {}); } });
+for (const ev of ["play", "pause"]) audio.addEventListener(ev, drawSong);
+$("play").addEventListener("click", play);
+$("volume").addEventListener("input", () => { audio.volume = $("volume").value / 100; });
+$("seek").addEventListener("pointerdown", () => { scrub = true; });
+$("seek").addEventListener("input", () => { audio.currentTime = +$("seek").value; tick(); });
+for (const ev of ["pointerup", "pointercancel", "blur"]) window.addEventListener(ev, () => { scrub = false; });
+$("seta").addEventListener("click", () => { const t = audio.currentTime; setLoop(t, song.b - t < 0.5 ? audio.duration : song.b); });
+$("setb").addEventListener("click", () => { const t = audio.currentTime; song.loop ||= t - song.a >= 0.5; setLoop(song.a, t); });
+onTime($("ta"), t => setLoop(t, song.b)); onTime($("tb"), t => setLoop(song.a, t));
+$("looponoff").addEventListener("click", () => { song.loop = !song.loop; keep(); drawSong(); tell(song.loop ? "Loop acceso." : "Loop spento."); });
+$("addmark").addEventListener("click", () => { song.marks.push({ t: Math.round(audio.currentTime * 10) / 10, n: null, bank }); edited(); tell("Ora scegli la memoria da caricare in quel punto."); });
+$("lead").addEventListener("input", () => { lead = +$("lead").value; try { localStorage.setItem("katana-lead", lead); } catch {} drawSong(); });
+setInterval(tick, 25);
 draw(); poll();
 </script>
 </body>
