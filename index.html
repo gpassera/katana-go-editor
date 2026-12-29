@@ -1,0 +1,592 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Editor Katana:GO</title>
+<style>
+:root { color-scheme: dark; --bg:#17191c; --panel:#212429; --line:#3a3f47; --text:#eceef0; --dim:#a4abb5; --accent:#e8a33d; --bad:#ff8a7a; }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:var(--text); font:16px/1.45 -apple-system, "Helvetica Neue", Arial, sans-serif; }
+main { max-width:1150px; margin:0 auto; padding:32px 20px 48px; }
+header { display:flex; justify-content:space-between; align-items:flex-end; gap:16px; flex-wrap:wrap; }
+h1 { margin:0; font-size:32px; line-height:1.15; letter-spacing:.01em; overflow-wrap:anywhere; }
+#info { margin:4px 0 0; color:var(--dim); }
+button { font:inherit; font-weight:600; padding:10px 18px; border-radius:8px; border:1px solid var(--line); background:var(--panel); color:var(--text); cursor:pointer; }
+button.primary { background:var(--accent); border-color:var(--accent); color:#1b1405; }
+button:disabled { opacity:.45; cursor:default; }
+button:focus-visible, input:focus-visible, select:focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
+.panel { margin:12px 0 20px; background:var(--panel); border-radius:12px; padding:8px 20px; }
+.row { display:grid; grid-template-columns:112px 1fr 104px; gap:16px; align-items:center; padding:14px 0; }
+.row[hidden] { display:none; }
+.row + .row { border-top:1px solid var(--line); }
+.row input { width:100%; accent-color:var(--accent); height:24px; margin:0; }
+.val { text-align:right; font-variant-numeric:tabular-nums; }
+.val b { font-size:20px; }
+.val small { display:block; color:var(--dim); font-size:13px; min-height:19px; }
+#chain { list-style:none; margin:28px 0 0; padding:0; display:flex; flex-wrap:wrap; row-gap:14px; }
+#chain li { display:flex; align-items:center; flex:0 0 auto; }
+#chain li:not(:last-child)::after { content:""; width:12px; height:2px; background:var(--line); }
+#chain li[hidden] { display:none; }
+.fx { width:74px; height:84px; border:1px solid var(--line); border-radius:8px; background:var(--panel); overflow:hidden; display:flex; flex-direction:column; }
+.fx button { width:100%; padding:0; border:0; border-radius:0; background:none; color:var(--dim); font-size:14px; }
+.fx button:focus-visible { outline-offset:-3px; }
+.fx button:disabled { opacity:1; }
+.fx .led { flex:1; }
+.fx .led i { display:block; margin:auto; width:14px; height:14px; border-radius:50%; background:#0d0e10; border:1px solid #6c7480; }
+.fx .led:disabled i { opacity:.4; }
+.fx .open, .fx .plain { height:36px; line-height:36px; text-align:center; font-size:14px; font-weight:600; color:var(--dim); }
+.fx .open { border-top:1px solid var(--line); text-decoration:underline; text-underline-offset:4px; }
+.fx.on { border-color:var(--accent); background:#33291a; }
+.fx.on .led i { background:var(--accent); border-color:var(--accent); box-shadow:0 0 8px var(--accent); }
+.fx.on .open, .fx.on .plain { color:var(--text); }
+.fx .open[aria-expanded=true] { background:var(--text); color:var(--bg); text-decoration:none; }
+.fx.amp .open { flex:1; border-top:0; }
+h2 { font-size:20px; margin:28px 0 0; }
+.row select { font:inherit; color:var(--text); background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:6px 8px; width:100%; max-width:260px; }
+#membar { display:flex; flex-wrap:wrap; gap:12px; align-items:center; margin-top:20px; }
+#membar select, #savebox select, #savebox input { font:inherit; color:var(--text); background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:10px 12px; min-height:44px; max-width:100%; }
+#savebox { margin-top:16px; padding:16px 20px; background:var(--panel); border:1px solid var(--accent); border-radius:12px; }
+#savebox p { margin:12px 0; }
+#savebox .fields { display:flex; flex-wrap:wrap; gap:16px; }
+#savebox label { display:grid; gap:6px; color:var(--dim); font-size:14px; }
+#savebox select, #savebox input { background:var(--bg); font-size:16px; }
+#savebox .go { display:flex; flex-wrap:wrap; gap:12px; }
+.danger { background:var(--bad); border-color:var(--bad); color:#2a0a05; }
+[hidden] { display:none !important; }
+.note { color:var(--dim); font-size:14px; margin:12px 0 0; }
+#status { min-height:24px; margin:16px 0 0; color:var(--dim); }
+#status.bad { color:var(--bad); }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div><h1 id="name">Katana:GO</h1><p id="info">Non collegato</p></div>
+    <button id="connect" class="primary">Collega</button>
+  </header>
+  <div id="membar">
+    <select id="mem" aria-label="Memoria" disabled><option>Memorie</option></select>
+    <button id="save" disabled>Salva in memoria…</button>
+    <button id="undo" hidden>Annulla ultimo salvataggio</button>
+  </div>
+  <section id="savebox" aria-label="Salvataggio" hidden>
+    <div class="fields">
+      <label>Salva nella memoria<select id="target"></select></label>
+      <label>Nome del suono<input id="title" maxlength="16" autocomplete="off" spellcheck="false"></label>
+    </div>
+    <p id="warn"></p>
+    <div class="go"><button id="confirm" class="danger">Sovrascrivi</button><button id="cancel">Annulla</button></div>
+  </section>
+  <ul id="chain" aria-label="Catena effetti"></ul>
+  <p class="note">Il LED accende e spegne l'effetto, il nome sottolineato apre i suoi parametri. L'ordine dei blocchi è indicativo<span id="chainno"></span>.</p>
+  <h2 id="ptitle">AMP</h2>
+  <div id="panels"></div>
+  <button id="restore" disabled>Torna ai valori di partenza</button>
+  <button id="copy" disabled>Copia lettura</button>
+  <p id="status" role="status">Collega il Katana:GO via USB, chiudi l'app BOSS e premi Collega.</p>
+</main>
+<script>
+"use strict";
+const HEAD = [0x41, 0x10, 0x01, 0x05, 0x0D], RQ1 = 0x11, DT1 = 0x12;
+// Blocchi letti dal suono attivo: indirizzo e lunghezza.
+const BLOCKS = {
+  name: { addr: [0x20, 0, 0x00, 0], len: 20 }, other: { addr: [0x20, 0, 0x10, 0], len: 3 },
+  amp: { addr: [0x20, 0, 0x20, 0], len: 14 }, sw: { addr: [0x20, 0, 0x30, 0], len: 7 },
+  eq1: { addr: [0x20, 2, 0x60, 0], len: 3 }, eq2: { addr: [0x20, 2, 0x70, 0], len: 3 },
+  dly1: { addr: [0x20, 1, 0x20, 0], len: 17 }, dly2: { addr: [0x20, 1, 0x30, 0], len: 17 }, rev: { addr: [0x20, 1, 0x40, 0], len: 13 },
+  drv: { addr: [0x20, 0, 0x40, 0], len: 8 }, comp: { addr: [0x20, 0, 0x50, 0], len: 12 },
+  modt: { addr: [0x20, 0, 0x60, 0], len: 1 }, fxt: { addr: [0x20, 0, 0x70, 0], len: 1 },
+  mod: { addr: [0x20, 1, 0x00, 0], len: 245 }, fx: { addr: [0x20, 1, 0x10, 0], len: 245 },
+  pfx: { addr: [0x20, 2, 0x40, 0], len: 7 }, pfd: { addr: [0x20, 2, 0x50, 0], len: 15 },
+  peq1: { addr: [0x20, 3, 0x00, 0], len: 11 }, peq2: { addr: [0x20, 3, 0x10, 0], len: 11 },
+  geq1: { addr: [0x20, 3, 0x20, 0], len: 11 }, geq2: { addr: [0x20, 3, 0x30, 0], len: 11 },
+  ns: { addr: [0x20, 3, 0x40, 0], len: 3 },
+};
+// Tutti i blocchi di una memoria: [secondo byte, terzo byte, lunghezza].
+const FULL = [[0, 0x00, 20], [0, 0x10, 3], [0, 0x20, 14], [0, 0x30, 7], [0, 0x40, 8], [0, 0x50, 12], [0, 0x60, 1], [0, 0x70, 1],
+  [1, 0x00, 245], [1, 0x10, 245], [1, 0x20, 17], [1, 0x30, 17], [1, 0x40, 13], [1, 0x50, 2], [1, 0x60, 10], [1, 0x70, 14],
+  [2, 0x00, 1], [2, 0x10, 2], [2, 0x20, 2], [2, 0x30, 2], [2, 0x40, 7], [2, 0x50, 15], [2, 0x60, 3], [2, 0x70, 3],
+  [3, 0x00, 11], [3, 0x10, 11], [3, 0x20, 11], [3, 0x30, 11], [3, 0x40, 3], [3, 0x50, 5]];
+const NUMBER = [0, 0, 0, 0], ACTIVE = [0x20, 0], SLOTS = 30, BASS = 35;
+// Zona di una memoria salvata: 0-29 chitarra, 35-64 basso.
+const area = i => [0x20 + ((i + 1) >> 3), ((i + 1) & 7) * 16];
+const slotLabel = n => (Math.floor(n / 3) + 1) + "-" + "ABC"[n % 3];
+const nameOf = raw => String.fromCharCode(...raw.slice(4).filter(c => c > 31 && c < 127)).trim();
+const FREQ = ["20 Hz","25 Hz","31.5 Hz","40 Hz","50 Hz","63 Hz","80 Hz","100 Hz","125 Hz","160 Hz","200 Hz","250 Hz","315 Hz","400 Hz","500 Hz","630 Hz","800 Hz","1 kHz","1.25 kHz","1.6 kHz","2 kHz","2.5 kHz","3.15 kHz","4 kHz","5 kHz","6.3 kHz","8 kHz","10 kHz"];
+const LOWCUT = ["FLAT", ...FREQ.slice(0, 17)], HIGHCUT = [...FREQ.slice(15), "12.5 kHz", "FLAT"];
+const OFFON = ["OFF", "ON"], PHASE = ["NORMAL", "INVERSE"];
+const ms = v => v + " ms";
+// Parametri di un delay: "when" = tipi per cui il parametro vale, "wide" = numero su 4 mezzi byte.
+const delay = b => [
+  { key: b + ":0", label: "Tipo", options: ["DIGITAL", "PAN", "STEREO", "ANALOG", "TAPE ECHO", "REVERSE", "MODULATE", "SDE-3000"] },
+  { key: b + ":1", label: "Tempo", wide: true, min: 1, max: 2000, fmt: ms },
+  { key: b + ":5", label: "Feedback" }, { key: b + ":7", label: "Livello effetto", max: 120 }, { key: b + ":8", label: "Livello diretto" },
+  { key: b + ":6", label: "High cut", list: HIGHCUT },
+  { key: b + ":9", label: "Tap time", when: [1], fmt: v => v + "%" },
+  { key: b + ":10", label: "Mod rate", when: [6, 7] }, { key: b + ":11", label: "Mod depth", when: [6, 7] },
+  { key: b + ":16", label: "Mod", when: [7], options: OFFON }, { key: b + ":13", label: "Filtro", when: [7], options: OFFON },
+  { key: b + ":12", label: "Range", when: [7], options: ["8 kHz", "17 kHz"] },
+  { key: b + ":15", label: "Fase delay", when: [7], options: PHASE }, { key: b + ":14", label: "Fase feedback", when: [7], options: PHASE },
+];
+const REVERB = [
+  { key: "rev:0", label: "Tipo", options: ["PLATE", "ROOM", "HALL", "SPRING", "MODULATE"] },
+  { key: "rev:2", label: "Tempo", max: 99, fmt: v => ((v + 1) / 10).toFixed(1) + " s" },
+  { key: "rev:3", label: "Pre delay", wide: true, max: 500, fmt: ms },
+  { key: "rev:10", label: "Livello effetto" }, { key: "rev:11", label: "Livello diretto" },
+  { key: "rev:7", label: "Low cut", list: LOWCUT }, { key: "rev:8", label: "High cut", list: HIGHCUT },
+  { key: "rev:9", label: "Densità", max: 10 }, { key: "rev:12", label: "Color", when: [3] },
+];
+// Cursori: chiave "blocco:posizione".
+const AMP = [
+  { key: "amp:0", label: "Gain" }, { key: "amp:1", label: "Volume" }, { key: "amp:3", label: "Bassi" },
+  { key: "amp:6", label: "Low mid", mode: "basso" }, { key: "amp:7", label: "Low mid freq", mode: "basso", list: FREQ },
+  { key: "amp:8", label: "High mid", mode: "basso" }, { key: "amp:9", label: "High mid freq", mode: "basso", list: FREQ },
+  { key: "amp:4", label: "Medi", mode: "chitarra" }, { key: "amp:5", label: "Alti" }, { key: "amp:10", label: "Presenza" },
+];
+const around = c => v => (v > c ? "+" : "") + (v - c);
+const pm50 = { max: 100, fmt: around(50) }, db20 = { max: 40, fmt: v => around(20)(v) + " dB" }, semi = { max: 48, fmt: around(24) };
+const half = { max: 48, fmt: v => (v > 24 ? "+" : "") + ((v - 24) / 2).toFixed(1) + " dB" };
+const QS = ["0.5", "1", "2", "4", "8", "16"], BANDS = ["31 Hz", "62 Hz", "125 Hz", "250 Hz", "500 Hz", "1 kHz", "2 kHz", "4 kHz", "8 kHz", "16 kHz", "Livello"];
+const LEV = "Livello effetto", DIR = "Livello diretto";
+const COMPT = ["BOSS COMP", "HI-BAND", "LIGHT", "D-COMP", "ORANGE", "FAT", "MILD"], LIMT = ["BOSS LIMITER", "RACK 160D", "VTG RACK U"];
+const RATIO = ["1:1", "1.2:1", "1.4:1", "1.6:1", "1.8:1", "2:1", "2.3:1", "2.6:1", "3:1", "3.5:1", "4:1", "5:1", "6:1", "8:1", "10:1", "12:1", "20:1", "INF:1"];
+const WAH = ["LPF", "BPF"], POLAR = ["DOWN", "UP"], VOWEL = [..."aeiou"], VOICE = ["1 VOCE", "2 VOCI"], PSMODE = ["FAST", "MEDIUM", "SLOW", "MONO"];
+const HARM = ["-2 oct", "-14th", "-13th", "-12th", "-11th", "-10th", "-9th", "-1 oct", "-7th", "-6th", "-5th", "-4th", "-3rd", "-2nd", "UNISON", "+2nd", "+3rd", "+4th", "+5th", "+6th", "+7th", "+1 oct", "+9th", "+10th", "+11th", "+12th", "+13th", "+14th", "+2 oct", "USER"];
+const NOTES = ["C", "Db", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"];
+const pre = { wide: true, max: 300, fmt: ms };
+// Un elenco [nome, opzioni] in ordine di indirizzo; _ salta una posizione.
+const PEQ = [["Low cut", { list: LOWCUT }], ["Low", db20], ["Low mid freq", { list: FREQ }], ["Low mid Q", { list: QS }], ["Low mid", db20], ["High mid freq", { list: FREQ }], ["High mid Q", { list: QS }], ["High mid", db20], ["High", db20], ["High cut", { list: HIGHCUT }], ["Livello", db20]];
+const COMP5 = [["Tipo comp", { options: COMPT }], ["Sustain"], ["Attack"], ["Tono", pm50], ["Livello"]];
+const LIM6 = [["Tipo limiter", { options: LIMT }], ["Attack"], ["Threshold"], ["Ratio", { list: RATIO }], ["Release"], ["Livello"]];
+const TWAH = [["Modo", { options: WAH }], ["Polarità", { options: POLAR }], ["Sens"], ["Freq"], ["Peak"], [DIR], [LEV]];
+const SYNTH = [["Onda", { options: ["SAW", "SQUARE"] }], ["Cutoff"], ["Resonance"], ["Filter sens"], ["Filter decay"], ["Filter depth"], ["Livello synth"], [DIR]];
+const FXS = [   // [numero tipo, nome, modalita', inizio nel blocco, parametri]
+  [0, "CHORUS", "", 0, [["Crossover", { list: FREQ.slice(7, 24) }], ["Low rate"], ["Low depth"], ["Low pre delay", { max: 80, fmt: v => (v / 2).toFixed(1) + " ms" }], ["Low livello"], ["High rate"], ["High depth"], ["High pre delay", { max: 80, fmt: v => (v / 2).toFixed(1) + " ms" }], ["High livello"], [DIR]]],
+  [1, "FLANGER", "", 10, [["Rate"], ["Depth"], ["Manual"], ["Resonance"], ["Low cut", { list: ["FLAT", "55 Hz", "110 Hz", "165 Hz", "200 Hz", "280 Hz", "340 Hz", "400 Hz", "500 Hz", "630 Hz", "800 Hz"] }], [LEV], [DIR]]],
+  [2, "PHASER", "", 17, [["Stadi", { options: ["4 STAGE", "8 STAGE", "12 STAGE", "BI-PHASE"] }], ["Rate"], ["Depth"], ["Manual"], ["Resonance"], ["Step rate", { max: 101, fmt: v => v ? v - 1 : "OFF" }], [LEV], [DIR]]],
+  [3, "UNI-V", "", 25, [["Rate"], ["Depth"], ["Livello"]]],
+  [4, "TREMOLO", "", 28, [["Forma onda"], ["Rate"], ["Depth"], ["Livello"]]],
+  [5, "VIBRATO", "", 32, [["Rate"], ["Depth"], ["Livello"]]],
+  [6, "ROTARY", "", 35, [["Rate"], ["Depth"], ["Livello"]]],
+  [7, "RING MOD", "", 38, [["Modo", { options: ["NORMAL", "INTELLIGENT"] }], ["Frequenza"], [LEV], [DIR]]],
+  [8, "SLOW GEAR", "", 42, [["Sens"], ["Rise time"], ["Livello"]]],
+  [9, "SLICER", "", 45, [["Pattern", { max: 19, fmt: v => "P" + (v + 1) }], ["Rate"], ["Trigger sens"], [LEV], [DIR]]],
+  [10, "COMP", "chitarra", 50, COMP5], [11, "LIMITER", "chitarra", 55, LIM6], [12, "T.WAH", "chitarra", 61, TWAH],
+  [13, "AUTO WAH", "", 68, [["Modo", { options: WAH }], ["Freq"], ["Peak"], ["Rate"], ["Depth"], [DIR], [LEV]]],
+  [14, "GRAPHIC EQ", "", 75, BANDS.map(b => [b, db20])], [15, "PARAMETRIC EQ", "", 86, PEQ],
+  [16, "GUITAR SIM", "chitarra", 97, [["Tipo sim", { options: ["S→H", "H→S", "H→HF", "S→HOLLOW", "H→HOLLOW", "S→AC", "H→AC", "P→AC"] }], ["Low", pm50], ["High", pm50], ["Livello"], ["Body"]]],
+  [17, "AC.GUITAR SIM", "chitarra", 102, [["High", pm50], ["Body"], ["Low", pm50], ["Livello"]]],
+  [18, "AC.PROCESSOR", "chitarra", 106, [["Tipo proc", { options: ["SMALL", "MEDIUM", "BRIGHT", "POWER"] }], ["Bass", pm50], ["Middle", pm50], ["Middle freq", { list: FREQ }], ["Treble", pm50], ["Presence", pm50], ["Livello"]]],
+  [19, "WAVE SYNTH", "chitarra", 113, SYNTH],
+  [20, "OCTAVE", "chitarra", 121, [["Range", { max: 3, fmt: v => v + 1 }], [LEV], [DIR]]],
+  [21, "HEAVY OCTAVE", "", 124, [["-1 ottava"], ["-2 ottave"], [DIR]]],
+  [22, "PITCH SHIFTER", "", 127, [["Voci", { options: VOICE }], ["PS1 modo", { options: PSMODE }], ["PS1 pitch", semi], ["PS1 fine", pm50], ["PS1 pre delay", pre], ["PS1 livello"], ["PS2 modo", { options: PSMODE }], ["PS2 pitch", semi], ["PS2 fine", pm50], ["PS2 pre delay", pre], ["PS2 livello"], ["PS1 feedback"], [DIR]]],
+  [23, "HARMONIST", "", 146, [["Voci", { options: VOICE }], ["HR1 armonia", { list: HARM }], ["HR1 pre delay", pre], ["HR1 livello"], ["HR2 armonia", { list: HARM }], ["HR2 pre delay", pre], ["HR2 livello"], ["HR1 feedback"], [DIR],
+    ...NOTES.map(n => ["HR1 " + n, { ...semi, user: 1 }]), ...NOTES.map(n => ["HR2 " + n, { ...semi, user: 7 }])]],
+  [24, "HUMANIZER", "", 185, [["Modo", { options: ["PICKING", "AUTO"] }], ["Vocale 1", { options: VOWEL }], ["Vocale 2", { options: VOWEL }], ["Sens"], ["Rate"], ["Depth"], ["Manual"], ["Livello"]]],
+  [25, "PHASER 90E", "chitarra", 193, [["Script", { options: OFFON }], ["Speed"]]], [26, "FLANGER 117E", "chitarra", 195, [["Manual"], ["Width"], ["Speed"], ["Regen"]]],
+  [27, "DC-30", "chitarra", 199, [["Selettore", { options: ["CHORUS", "ECHO"] }], ["Input volume"], ["Chorus intensity"], ["Echo rate", { wide: true, min: 40, max: 600, fmt: ms }], ["Echo intensity"], ["Echo volume"], ["Tono"], ["Uscita", { options: ["D+E", "D/E"] }]]],
+  [28, "ENHANCER", "basso", 210, [["Sens"], ["Low"], ["Low freq", { list: FREQ.slice(2, 9) }], ["High"], ["High freq", { list: FREQ.slice(16, 27) }]]],
+  [29, "BASS SIM", "basso", 215, [["Tipo sim", { options: ["PAS→ACT", "ACT→PAS", "SGL→HUM", "HUM→SGL", "SLD→HLW", "SGL→AC", "HUM→AC"] }], ["Low", pm50], ["High", pm50], ["Livello"], ["Body"]]],
+  [30, "DEFRETTER", "basso", 220, []],
+  [31, "OCTAVE", "basso", 227, [["-1 ottava"], ["-2 ottave"], [DIR]]],
+  [32, "T.WAH", "basso", 230, TWAH], [33, "BASS SYNTH", "basso", 237, SYNTH],
+];
+// Trasforma un elenco in parametri con indirizzo progressivo.
+function seq(block, start, list, extra) {
+  let o = start;
+  return list.map(([label, opt]) => { const p = { key: block + ":" + o, label, ...opt, ...extra }; o += p.wide ? 4 : 1; return p; });
+}
+const modfx = (block, type) => [
+  { key: type + ":0", label: "Effetto", options: FXS.map(f => f[1]), modes: FXS.map(f => f[2]) },
+  ...FXS.flatMap(([n, , , start, list]) => seq(block, start, list, { on: type + ":0", when: [n] })),
+];
+const eq = n => [
+  { key: `eq${n}:2`, label: "Tipo", options: ["PARAMETRIC EQ", "GE-10"] }, { key: `eq${n}:0`, label: "Posizione", options: ["PRIMA DELL'AMP", "DOPO L'AMP"] },
+  ...seq("peq" + n, 0, PEQ, { on: `eq${n}:2`, when: [0] }), ...seq("geq" + n, 0, BANDS.map(b => [b, half]), { on: `eq${n}:2`, when: [1] }),
+];
+const PEDAL = [
+  { key: "pfx:2", label: "Tipo", options: ["PEDAL WAH", "PEDAL BEND", "WAH 95E"], modes: ["", "", "chitarra"] }, { key: "pfx:0", label: "Posizione", options: ["INPUT", "DOPO L'AMP"] },
+  ...seq("pfd", 0, [["Tipo wah", { options: ["CRY WAH", "VO WAH", "FAT WAH", "LIGHT WAH", "BASS WAH", "RESO WAH"] }], ["Posizione pedale"], ["Pedale min"], ["Pedale max"], [LEV], [DIR]], { on: "pfx:2", when: [0] }),
+  ...seq("pfd", 6, [["Pitch", semi], ["Posizione pedale"], [LEV], [DIR]], { on: "pfx:2", when: [1] }),
+  ...seq("pfd", 10, [["Posizione pedale"], ["Pedale min"], ["Pedale max"], [LEV], [DIR]], { on: "pfx:2", when: [2] }),
+];
+const COMPRESSOR = [
+  { key: "comp:0", label: "Modo", options: ["COMP", "LIMITER"] },
+  ...seq("comp", 1, COMP5, { on: "comp:0", when: [0] }), ...seq("comp", 6, LIM6, { on: "comp:0", when: [1] }),
+];
+const DRIVE = [
+  { key: "drv:0", label: "Tipo", max: 30, fmt: v => "n. " + v }, { key: "drv:1", label: "Drive", max: 120 }, { key: "drv:2", label: "Bottom", ...pm50 }, { key: "drv:3", label: "Tono", ...pm50 },
+  { key: "drv:6", label: LEV }, { key: "drv:7", label: DIR },
+  { key: "drv:4", label: "Solo", options: OFFON, mode: "chitarra" }, { key: "drv:5", label: "Livello solo", mode: "chitarra" },
+];
+const NOISE = [{ key: "ns:1", label: "Threshold" }, { key: "ns:2", label: "Release" }];
+const PANELS = { "PEDAL FX": PEDAL, COMP: COMPRESSOR, DRIVE, MOD: modfx("mod", "modt"), FX: modfx("fx", "fxt"), EQ: eq(1), "EQ 2": eq(2), NS: NOISE, AMP, "DELAY": delay("dly1"), "DELAY 2": delay("dly2"), REVERB };
+const KNOBS = Object.values(PANELS).flat();
+// Interruttori: l'ordine del blocco sw e' dedotto dal Katana Gen 3, con COMP in fondo.
+const CHAIN = [
+  { key: "pfx:1", label: "PEDAL FX" },  { key: "sw:6", label: "COMP", mode: "basso" }, { key: "sw:0", label: "DRIVE", guitar: "BOOSTER" }, { key: "sw:1", label: "MOD" }, { key: "sw:2", label: "FX" },
+  { key: "eq1:1", label: "EQ" }, { label: "AMP" }, { key: "ns:0", label: "NS" }, { key: "eq2:1", label: "EQ 2" },
+  { key: "sw:3", label: "DELAY" }, { key: "sw:4", label: "DELAY 2" }, { key: "sw:5", label: "REVERB" },
+];
+const ALL = [...KNOBS, ...CHAIN.filter(c => c.key)];
+const $ = id => document.getElementById(id);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const checksum = b => (128 - b.reduce((x, y) => x + y, 0) % 128) % 128;
+
+let access, input, output, waiting = null, chain = Promise.resolve();
+let nameKey = null, baseline = null, current = null, online = false, held = false, misses = 0, shown = "AMP", busy = false, slot = null, bank = null, names = [], undo = null, flushing = false;
+const dirty = new Map();   // chiave -> valore ancora da inviare
+const isBass = () => current?.["amp:12"] > 4;   // tipi amp 0-4 = chitarra
+// Le note della scala servono solo se quell'armonia e' su USER.
+const userScale = k => { const b = k.key.split(":")[0]; return current?.[b + ":" + (k.user === 1 ? 147 : 153)] === 29; };
+// Legge un parametro da un blocco di valori grezzi.
+const pick = (p, data) => { const o = +p.key.split(":")[1]; return p.wide ? data.slice(o, o + 4).reduce((n, x) => n * 16 + x, 0) : data[o]; };
+const bytes = (p, v) => p.wide ? [v >> 12, v >> 8 & 15, v >> 4 & 15, v & 15] : [v];
+const wrongMode = c => !!c.mode && (c.mode === "basso") !== isBass();
+
+for (const [name, params] of Object.entries(PANELS)) {
+  const panel = document.createElement("section");
+  if (!params.length) continue;
+  panel.className = "panel"; panel.dataset.name = name; panel.setAttribute("aria-label", "Parametri " + name); panel.hidden = name !== "AMP";
+  for (const k of params) {
+    const row = document.createElement("div"), id = "k-" + k.key.replace(":", "-");
+    k.min ??= 0; k.max ??= (k.options ?? k.list)?.length - 1 || 100;
+    k.show = v => (k.options ?? k.list)?.[v] ?? (k.fmt ? k.fmt(v) : v);
+    row.className = "row";
+    row.innerHTML = `<label for="${id}">${k.label}</label>` + (k.options
+      ? `<select id="${id}" disabled>${k.options.map((o, v) => `<option value="${v}">${o}</option>`).join("")}</select>`
+      : `<input id="${id}" type="range" min="${k.min}" max="${k.max}" value="${k.min}" disabled>`) + `<div class="val"><b></b><small></small></div>`;
+    panel.append(row);
+    Object.assign(k, { row, slider: row.querySelector("input, select"), num: row.querySelector("b"), was: row.querySelector("small") });
+    k.slider.addEventListener("input", () => change(k.key, +k.slider.value));
+    if (!k.options) k.slider.addEventListener("pointerdown", () => { held = true; });
+  }
+  $("panels").append(panel);
+}
+function openPanel(name) {
+  shown = name; $("ptitle").textContent = name;
+  for (const p of $("panels").children) p.hidden = p.dataset.name !== name;
+  for (const c of CHAIN) c.open?.setAttribute("aria-expanded", c.label === name);
+}
+for (const c of CHAIN) {
+  c.li = document.createElement("li");
+  c.box = document.createElement("div"); c.box.className = "fx" + (c.key ? "" : " amp");
+  if (c.key) {
+    c.btn = document.createElement("button");
+    c.btn.type = "button"; c.btn.className = "led"; c.btn.disabled = true; c.btn.id = "k-" + c.key.replace(":", "-");
+    c.btn.append(document.createElement("i"));
+    c.btn.addEventListener("click", () => change(c.key, current[c.key] ? 0 : 1));
+    c.box.append(c.btn);
+  }
+  if (PANELS[c.label]) {
+    c.text = c.open = document.createElement("button");
+    c.open.type = "button"; c.open.className = "open";
+    c.open.addEventListener("click", () => openPanel(c.label));
+  } else { c.text = document.createElement("div"); c.text.className = "plain"; }
+  c.text.textContent = c.label;
+  c.box.append(c.text); c.li.append(c.box); $("chain").append(c.li);
+}
+openPanel("AMP");
+for (const ev of ["pointerup", "pointercancel", "blur"]) window.addEventListener(ev, () => { held = false; });
+
+function say(text, bad) { $("status").textContent = text; $("status").className = bad ? "bad" : ""; }
+function send(cmd, body) { output.send([0xF0, ...HEAD, cmd, ...body, checksum(body), 0xF7]); }
+function change(key, v) { current[key] = v; dirty.set(key, v); draw(); flush(); }
+
+function onMidi(e) {
+  const d = [...e.data];
+  if (!waiting || d.length < 13 || d[0] !== 0xF0 || d.at(-1) !== 0xF7) return;
+  if (HEAD.some((b, k) => d[k + 1] !== b) || d[6] !== DT1) return;
+  const body = d.slice(7, -2);
+  if (checksum(body) !== d.at(-2)) return;
+  const { addr, len, buf } = waiting, off = (body[2] - addr[2]) * 128 + body[3];
+  if (body[0] !== addr[0] || body[1] !== addr[1] || off < 0 || off + body.length - 4 > len) return;
+  body.slice(4).forEach((v, k) => { buf[off + k] = v; });
+  for (let k = 0; k < len; k++) if (buf[k] === undefined) return;   // aspetta il resto
+  waiting.done(buf);
+}
+// Una richiesta alla volta, cosi' le risposte non si confondono.
+const read = block => readAt(BLOCKS[block].addr, BLOCKS[block].len);
+function readAt(addr, len) {
+  const job = chain.then(() => new Promise(resolve => {
+    const finish = v => { clearTimeout(t); waiting = null; resolve(v); };
+    const t = setTimeout(() => finish(null), 700);
+    waiting = { addr, len, buf: [], done: finish };
+    try { send(RQ1, [...addr, 0, 0, len >> 7, len & 127]); } catch { finish(null); }
+  }));
+  chain = job;
+  return job;
+}
+
+function draw() {
+  for (const k of KNOBS) {
+    const v = current?.[k.key], ok = online && !busy && v !== undefined && v >= k.min && v <= k.max;
+    const type = current?.[k.on ?? k.key.split(":")[0] + ":0"];
+    k.row.hidden = wrongMode(k) || (!!k.when && !k.when.includes(type)) || (k.user && !userScale(k));
+    if (k.modes) [...k.slider.options].forEach((o, n) => { o.hidden = !!k.modes[n] && (k.modes[n] === "basso") !== isBass() && n !== v; });
+    k.slider.disabled = !ok;
+    k.num.textContent = v === undefined ? "–" : k.options && ok ? "" : k.show(v);
+    if (ok && +k.slider.value !== v) k.slider.value = v;
+    if (ok) k.slider.setAttribute("aria-valuetext", k.show(v));
+    k.was.textContent = ok && baseline[k.key] !== v ? "era " + k.show(baseline[k.key]) : "";
+  }
+  for (const c of CHAIN) {
+    c.li.hidden = wrongMode(c);
+    if (c.guitar) c.text.textContent = isBass() || !online ? c.label : c.guitar;
+    if (!c.key) continue;
+    const v = current?.[c.key];
+    c.btn.disabled = !online || busy || !(v === 0 || v === 1);
+    c.box.classList.toggle("on", v === 1);
+    c.btn.setAttribute("aria-label", c.text.textContent);
+    c.btn.setAttribute("aria-pressed", v === 1);
+  }
+  $("chainno").textContent = online ? " (sul Katana:GO è impostata la catena n. " + current["other:0"] + ")" : "";
+  const known = online && bank !== null;
+  $("mem").disabled = !known || busy;
+  if (known) $("mem").value = slot;
+  $("save").disabled = !known || busy;
+  $("undo").hidden = !undo || !online; $("undo").disabled = busy;
+  if (undo) $("undo").textContent = "Annulla ultimo salvataggio (" + undo.label + ")";
+  $("confirm").disabled = busy;
+  $("restore").disabled = !online || busy || !ALL.some(p => baseline[p.key] !== current[p.key]);
+  $("copy").disabled = !online || busy;
+  $("connect").hidden = online;
+}
+
+async function refresh() {
+  const num = await readAt(NUMBER, 1), first = num && await read("name");
+  if (!first) return false;
+  // Suono nuovo: rileggi tutto. Altrimenti solo gli interruttori e il pannello aperto.
+  const id = num[0] + "|" + first.join(), all = id !== nameKey, got = { name: first };
+  const need = all ? Object.keys(BLOCKS) : ["other", "amp", "sw", "eq1", "eq2", "pfx", "ns", ...PANELS[shown].flatMap(p => [p.key, p.on ?? p.key]).map(k => k.split(":")[0])];
+  for (const b of new Set(need)) if (b !== "name") { const v = await read(b); if (!v) return false; got[b] = v; }
+  if (held || dirty.size || flushing) return true;
+  const state = all ? {} : { ...current };
+  for (const b in got) got[b].forEach((v, k) => { state[b + ":" + k] = v; });
+  for (const p of KNOBS) if (p.wide && got[p.key.split(":")[0]]) state[p.key] = pick(p, got[p.key.split(":")[0]]);
+  if (all) {           // suono cambiato: nuovi valori di partenza
+    nameKey = id; slot = num[0]; baseline = { ...state };
+    $("name").textContent = nameOf(got.name) || "Senza nome";
+    say("Suono letto. Le modifiche restano nel suono attivo finché non le salvi in una memoria.");
+  }
+  current = state;
+  $("info").textContent = "Collegato, tipo amp n. " + state["amp:12"];
+  return true;
+}
+
+async function flush() {
+  if (flushing) return;
+  flushing = true;
+  const sent = new Map();
+  try {
+    while (dirty.size) {
+      for (const [key, v] of [...dirty]) {
+        const [b, off] = key.split(":");
+        dirty.delete(key);
+        const a = BLOCKS[b].addr;
+        send(DT1, [a[0], a[1], a[2] + (off >> 7), off & 127, ...bytes(ALL.find(p => p.key === key), v)]);
+        sent.set(key, v);
+        await sleep(25);
+      }
+    }
+    await sleep(150);
+    if (!dirty.size) {
+      const wrong = []; let silent = false;
+      for (const b of new Set([...sent.keys()].map(k => k.split(":")[0]))) {
+        const now = await read(b);
+        if (!now) { silent = true; continue; }
+        for (const [key, v] of sent) {
+          const p = ALL.find(x => x.key === key);
+          if (key.split(":")[0] !== b || dirty.has(key) || pick(p, now) === v) continue;
+          current[key] = pick(p, now);
+          wrong.push(p.label);
+        }
+      }
+      if (wrong.length) say("Il Katana:GO non ha accettato: " + wrong.join(", ") + ".", true);
+      else if (silent) say("Modifica inviata, ma il Katana:GO non ha confermato.", true);
+      else say("Modifica applicata e riletta dal Katana:GO.");
+    }
+  } catch (e) { dirty.clear(); say("Invio non riuscito: " + e.message, true); }
+  flushing = false;
+  if (current) draw();
+  if (dirty.size) flush();
+}
+
+// Il GO e' ancora sulla memoria e sul suono mostrati qui?
+async function sameSound() {
+  const num = await readAt(NUMBER, 1), n = num && await read("name");
+  return !!n && num[0] + "|" + n.join() === nameKey;
+}
+
+// ---- memorie salvate
+const firm = async (addr, len) => {   // lettura che riprova: dopo un cambio il GO tace per un po'
+  for (let t = 0; t < 4; t++) { const v = await readAt(addr, len); if (v) return v; }
+  throw new Error("il Katana:GO non risponde");
+};
+async function readPatch([a, b], step) {
+  const out = [];
+  for (const [x, y, len] of FULL) { out.push(await firm([a, b + x, y, 0], len)); step?.(out.length / FULL.length); }
+  return out;
+}
+async function put(addr, data) {
+  for (let o = 0; o < data.length; o += 64) {
+    send(DT1, [addr[0], addr[1], addr[2] + (o >> 7), o & 127, ...data.slice(o, o + 64)]);
+    await sleep(40);
+  }
+}
+// Scrive una memoria salvata e la rilegge; riprova una volta i blocchi che non tornano.
+async function writePatch(i, patch) {
+  const [a, b] = area(i);
+  let todo = FULL.map((_, k) => k);
+  for (let pass = 0; pass < 2 && todo.length; pass++) {
+    for (const k of todo) { await put([a, b + FULL[k][0], FULL[k][1], 0], patch[k]); say("Scrivo… non spegnere il Katana:GO."); }
+    await sleep(1000);
+    const now = await readPatch([a, b]);
+    todo = todo.filter(k => now[k].join() !== patch[k].join());
+  }
+  if (todo.length) throw new Error("la memoria riletta non coincide. Usa Annulla ultimo salvataggio per rimetterla com'era");
+}
+async function loadNames() {
+  const num = (await firm(NUMBER, 1))[0], active = nameOf(await firm(BLOCKS.name.addr, 20));
+  const at = async i => { const [a, b] = area(i); return nameOf(await firm([a, b, 0, 0], 20)); };
+  const bass = await at(BASS + num) === active, guitar = await at(num) === active;
+  bank = bass && !guitar ? BASS : guitar && !bass ? 0 : null;
+  names = [];
+  if (bank === null) return;
+  for (let n = 0; n < SLOTS; n++) names.push(await at(bank + n));
+  listNames();
+}
+function listNames() {
+  for (const id of ["mem", "target"]) $(id).replaceChildren(...names.map((t, n) => new Option(slotLabel(n) + "  " + t, n)));
+}
+// Esegue un'operazione lunga con i comandi bloccati.
+async function exclusive(text, job) {
+  if (busy) return;
+  busy = true; say(text); draw();
+  try {
+    while (flushing || dirty.size) await sleep(50);
+    await job();
+  } catch (e) { say("Non riuscito: " + e.message + ".", true); }
+  busy = false;
+  if (current) draw();
+}
+async function loadSlot(n) {
+  send(DT1, [...NUMBER, n]);
+  await sleep(500);
+  for (const end = Date.now() + 12000; Date.now() < end; await sleep(200)) {
+    const a = await readAt(NUMBER, 1), b = a && await readAt(NUMBER, 1);
+    if (a?.[0] === n && b?.[0] === n) return;
+  }
+  throw new Error("la memoria " + slotLabel(n) + " non si carica");
+}
+const changed = () => ALL.some(p => baseline[p.key] !== current[p.key]);
+function warnText() {
+  const n = +$("target").value;
+  $("warn").textContent = `La memoria ${slotLabel(n)} contiene «${names[n]}» e verrà sostituita dal suono attivo. Potrai annullare solo l'ultimo salvataggio.`;
+  $("confirm").textContent = "Sovrascrivi " + slotLabel(n);
+}
+async function save() {
+  const n = +$("target").value, i = bank + n, title = $("title").value.trim();
+  if (!title || /[^ -}]/.test(title)) { say("Scrivi un nome da 1 a 16 caratteri, senza lettere accentate.", true); return; }
+  $("savebox").hidden = true;
+  await exclusive("Leggo il suono attivo…", async () => {
+    if (!await sameSound()) throw new Error("il suono attivo è cambiato, non ho salvato nulla");
+    const sound = await readPatch(ACTIVE);
+    const old = await readPatch(area(i));
+    if (nameOf(old[0]) !== names[n]) throw new Error("la memoria " + slotLabel(n) + " è cambiata nel frattempo, non ho salvato nulla. Ricarica la pagina");
+    sound[0] = [...sound[0].slice(0, 4), ...[...title.padEnd(16)].map(c => c.charCodeAt(0))];
+    undo = { i, n, label: slotLabel(n) + " " + names[n], patch: old };
+    try { localStorage.setItem("katana-undo", JSON.stringify(undo)); } catch {}
+    await writePatch(i, sound);
+    names[n] = title; listNames();
+    if (n === slot) { await put(BLOCKS.name.addr, sound[0]); await sleep(100); nameKey = null; await refresh(); }
+    say(`Salvato in ${slotLabel(n)} come «${title}» e riletto: tutto corretto.`);
+  });
+}
+async function undoSave() {
+  await exclusive("Rimetto la memoria com'era…", async () => {
+    const { i, n, patch } = undo;
+    if (bank === null || i !== bank + n) throw new Error("quella memoria è dell'altra modalità (chitarra o basso)");
+    await writePatch(i, patch);
+    names[n] = nameOf(patch[0]); listNames();
+    undo = null;
+    try { localStorage.removeItem("katana-undo"); } catch {}
+    if (n === slot) { await loadSlot(n ? 0 : 1); await loadSlot(n); nameKey = null; await refresh(); }
+    say(`La memoria ${slotLabel(n)} è tornata a «${names[n]}».`);
+  });
+}
+
+async function restore() {
+  if (!await sameSound()) { say("Il suono attivo è cambiato: non ripristino nulla.", true); return; }
+  for (const { key } of ALL) if (baseline[key] !== current[key]) { current[key] = baseline[key]; dirty.set(key, baseline[key]); }
+  draw(); flush();
+}
+
+function offline(text) { online = false; $("savebox").hidden = true; nameKey = null; current = null; dirty.clear(); $("info").textContent = "Non collegato"; say(text, true); draw(); }
+
+async function connect() {
+  $("connect").disabled = true;
+  try {
+    if (!navigator.requestMIDIAccess) throw new Error("questo browser non supporta il MIDI. Usa Chrome.");
+    access ??= await navigator.requestMIDIAccess({ sysex: true });
+    const find = ports => [...ports.values()].find(p => /katana/i.test(p.name) && p.state === "connected");
+    input = find(access.inputs); output = find(access.outputs);
+    if (!input || !output) throw new Error("Katana:GO non trovato. Controlla che sia acceso e collegato via USB.");
+    await input.open(); await output.open();
+    input.onmidimessage = onMidi;
+    if (!await refresh()) throw new Error("il Katana:GO non risponde. Spegnilo e riaccendilo, poi riprova.");
+    send(DT1, [0x7F, 0, 0, 1, 1]);   // modalita' editor, come fanno gli altri editor
+    await sleep(100);
+    say("Leggo i nomi delle memorie…");
+    await loadNames();
+    try { undo = JSON.parse(localStorage.getItem("katana-undo")); } catch {}
+    online = true; misses = 0; draw();
+    say(bank === null ? "Collegato, ma non riconosco la memoria attiva: per salvare, cambia memoria sul Katana:GO e ricarica la pagina." : "Collegato. Le modifiche restano nel suono attivo finché non le salvi in una memoria.", bank === null);
+  } catch (e) {
+    offline(e.name === "NotAllowedError" || e.name === "SecurityError" ? "Chrome non ha il permesso MIDI: consentilo per questa pagina e riprova." : "Collegamento non riuscito: " + e.message);
+  }
+  $("connect").disabled = false;
+}
+
+async function poll() {
+  for (;;) {
+    await sleep(1000);
+    if (!online || busy || held || dirty.size || flushing) continue;
+    const ok = await refresh();
+    if (busy) continue;
+    misses = ok ? 0 : misses + 1;
+    if (misses >= 6) offline("Collegamento perso. Controlla il cavo e premi Collega.");
+    else if (online) draw();
+  }
+}
+$("connect").addEventListener("click", connect);
+$("restore").addEventListener("click", restore);
+$("mem").addEventListener("change", () => {
+  const n = +$("mem").value;
+  if (changed() && $("mem").dataset.sure !== String(n)) {   // prima scelta: avvisa, seconda: procede
+    $("mem").dataset.sure = n; $("mem").value = slot;
+    say(`Hai modifiche non salvate che andrebbero perse. Scegli di nuovo ${slotLabel(n)} per passarci comunque.`, true);
+    return;
+  }
+  delete $("mem").dataset.sure;
+  exclusive("Carico la memoria " + slotLabel(n) + "…", async () => { await loadSlot(n); nameKey = null; if (!await refresh()) throw new Error("il Katana:GO non risponde"); say("Memoria " + slotLabel(n) + " caricata."); });
+});
+$("save").addEventListener("click", () => { $("target").value = slot; $("title").value = $("name").textContent; warnText(); $("savebox").hidden = false; $("target").focus(); });
+$("target").addEventListener("change", warnText);
+$("cancel").addEventListener("click", () => { $("savebox").hidden = true; });
+$("confirm").addEventListener("click", save);
+$("undo").addEventListener("click", undoSave);
+window.addEventListener("pagehide", () => { try { if (online) send(DT1, [0x7F, 0, 0, 1, 0]); } catch {} });
+window.addEventListener("beforeunload", e => { if (busy) e.preventDefault(); });
+$("copy").addEventListener("click", async () => {
+  const lines = [];
+  for (const b in BLOCKS) { const v = await read(b); lines.push(BLOCKS[b].addr.map(x => x.toString(16).padStart(2, "0")).join(" ") + " : " + (v ? v.join(" ") : "nessuna risposta")); }
+  try { await navigator.clipboard.writeText(lines.join("\n")); say("Lettura copiata negli appunti: ora puoi incollarla nella chat."); }
+  catch { say("Copia non riuscita: tieni la pagina in primo piano e riprova.", true); }
+});
+draw(); poll();
+</script>
+</body>
+</html>
