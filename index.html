@@ -651,39 +651,127 @@ $("copy").addEventListener("click", async () => {
 });
 
 // ---- brano: lettore, loop A-B e cambi suono
-// Piu' stems suonati insieme con un solo orologio. Ha gli stessi comandi di <audio>.
+// Stem letto dal file WAV un pezzo alla volta: in memoria restano solo pochi secondi.
+class WavStem {
+  static async open(file) {   // null se non e' un WAV leggibile cosi'
+    const view = async (from, len) => new DataView(await file.slice(from, from + len).arrayBuffer());
+    const tag = (v, o) => String.fromCharCode(...[0, 1, 2, 3].map(k => v.getUint8(o + k)));
+    const head = await view(0, 12);
+    if (head.byteLength < 12 || tag(head, 0) !== "RIFF" || tag(head, 8) !== "WAVE") return null;
+    let fmt = null;
+    for (let at = 12; at + 8 <= file.size;) {
+      const h = await view(at, 8), id = tag(h, 0), size = h.getUint32(4, true);
+      if (id === "fmt ") {
+        const f = await view(at + 8, Math.min(size, 40)), code = f.getUint16(0, true);
+        fmt = { kind: code === 0xFFFE && size >= 26 ? f.getUint16(24, true) : code, ch: f.getUint16(2, true), rate: f.getUint32(4, true), step: f.getUint16(12, true), bits: f.getUint16(14, true) };
+      } else if (id === "data") {
+        if (!fmt || !fmt.ch || fmt.step !== fmt.ch * fmt.bits / 8 || !((fmt.kind === 1 && [16, 24, 32].includes(fmt.bits)) || (fmt.kind === 3 && fmt.bits === 32))) return null;
+        return Object.assign(new WavStem(), fmt, { file, from: at + 8, frames: Math.floor(Math.min(size, file.size - at - 8) / fmt.step) });
+      }
+      at += 8 + size + size % 2;
+    }
+    return null;
+  }
+  async read(ctx, pos, len) {
+    const n = Math.min(len, this.frames - pos);
+    if (n <= 0) return null;
+    const v = new DataView(await this.file.slice(this.from + pos * this.step, this.from + (pos + n) * this.step).arrayBuffer());
+    const out = ctx.createBuffer(Math.min(this.ch, 2), n, ctx.sampleRate), w = this.bits / 8;
+    for (let c = 0; c < out.numberOfChannels; c++) {
+      const d = out.getChannelData(c);
+      for (let k = 0, o = c * w; k < n; k++, o += this.step)
+        d[k] = this.kind === 3 ? v.getFloat32(o, true) : w === 2 ? v.getInt16(o, true) / 32768 : w === 3 ? (v.getInt16(o + 1, true) * 256 + v.getUint8(o)) / 8388608 : v.getInt32(o, true) / 2147483648;
+    }
+    return out;
+  }
+}
+// Stem compresso (MP3, AAC): va decodificato intero, ma si conserva a 16 bit, meta' dello spazio.
+class PackedStem {
+  constructor(buffer) {
+    this.frames = buffer.length;
+    this.data = Array.from({ length: Math.min(buffer.numberOfChannels, 2) }, (_, c) => {
+      const d = buffer.getChannelData(c), out = new Int16Array(d.length);
+      for (let k = 0; k < d.length; k++) out[k] = Math.max(-32768, Math.min(32767, Math.round(d[k] * 32768)));
+      return out;
+    });
+  }
+  async read(ctx, pos, len) {
+    const n = Math.min(len, this.frames - pos);
+    if (n <= 0) return null;
+    const out = ctx.createBuffer(this.data.length, n, ctx.sampleRate);
+    this.data.forEach((d, c) => { const to = out.getChannelData(c); for (let k = 0; k < n; k++) to[k] = d[pos + k] / 32768; });
+    return out;
+  }
+}
+// Piu' stems suonati insieme con un solo orologio, un secondo alla volta. Ha gli stessi comandi di <audio>.
+const AHEAD = 4;   // secondi preparati in anticipo
 class StemPlayer extends EventTarget {
-  constructor(ctx, stems) {   // stems: [{ buffer, on, vol }]
+  constructor(ctx, stems) {   // stems: [{ source, on, vol }]
     super();
-    Object.assign(this, { ctx, stems, paused: true, ended: false, pos: 0, t0: null, turn: 0, sources: [] });
-    this.duration = Math.max(...stems.map(s => s.buffer.duration));
+    this.rate = ctx.sampleRate; this.frames = Math.max(...stems.map(s => s.source.frames));
+    Object.assign(this, { ctx, stems, paused: true, ended: false, pos: 0, run: null, turn: 0, loop: null, duration: this.frames / this.rate });
     this.out = ctx.createGain(); this.out.connect(ctx.destination);
     for (const s of stems) { s.gain = ctx.createGain(); s.gain.gain.value = s.on ? s.vol : 0; s.gain.connect(this.out); }
+    this.timer = setInterval(() => this.pump(), 200);
   }
   get volume() { return this.out.gain.value; }
   set volume(v) { this.out.gain.value = v; }
-  get currentTime() { return this.t0 === null ? this.pos : Math.min(this.duration, this.pos + Math.max(0, this.ctx.currentTime - this.t0)); }
+  get currentTime() {
+    const now = this.ctx.currentTime, parts = this.run?.parts ?? [];
+    while (parts.length > 1 && parts[1].when <= now) parts.shift();
+    if (!parts.length) return this.pos;
+    return parts[0].pos + Math.max(0, Math.min(now - parts[0].when, parts[0].len));
+  }
   set currentTime(t) {
-    const running = this.t0 !== null;
+    const running = !!this.run;
     this.halt(); this.ended = false;
     this.pos = Math.max(0, Math.min(t, this.duration));
     if (running) this.launch();
   }
+  // Il loop si prepara insieme al resto, cosi' la giunzione non ha stacchi.
+  setLoop(loop) {
+    if (this.loop?.join() === loop?.join()) return;
+    this.loop = loop;
+    if (this.run) this.currentTime = this.currentTime;
+  }
   mix(s) { s.gain.gain.setTargetAtTime(s.on ? s.vol : 0, this.ctx.currentTime, 0.01); }   // sfuma, senza scatti
   launch() {
-    this.t0 = this.ctx.currentTime + 0.02;   // tutti partono nello stesso istante
-    this.sources = this.stems.filter(s => s.buffer.duration > this.pos).map(s => {
-      const n = this.ctx.createBufferSource();
-      n.buffer = s.buffer; n.connect(s.gain); n.start(this.t0, this.pos);
-      if (s.buffer.duration === this.duration) n.onended = () => { if (this.sources.includes(n)) this.finish(); };
-      return n;
-    });
-    if (!this.sources.length) this.finish();
+    if (this.loop && this.pos >= this.loop[1]) this.pos = this.loop[0];
+    this.run = { at: Math.round(this.pos * this.rate), next: null, parts: [], nodes: new Set(), full: false, busy: false };
+    this.pump();
+  }
+  async pump() {
+    const r = this.run, { ctx, rate } = this;
+    if (!r || r.busy) return;
+    if (r.full) { if (ctx.currentTime >= r.next / rate) this.finish(); return; }
+    r.busy = true;
+    try {
+      while (this.run === r && !r.full && (r.next === null || r.next / rate < ctx.currentTime + AHEAD)) {
+        const [a, b] = this.loop?.map(t => Math.round(t * rate)) ?? [0, this.frames], len = Math.min(Math.round(rate), b - r.at);
+        if (len <= 0) { r.full = true; r.next ??= 0; break; }
+        const bufs = await Promise.all(this.stems.map(s => s.source.read(ctx, r.at, len)));
+        if (this.run !== r) return;
+        // Primo pezzo, o lettura in ritardo: tutti gli stems ripartono insieme appena possibile.
+        if (r.next === null || r.next / rate < ctx.currentTime) r.next = Math.ceil((ctx.currentTime + 0.03) * rate);
+        bufs.forEach((buffer, k) => {
+          if (!buffer) return;
+          const n = ctx.createBufferSource();
+          n.buffer = buffer; n.connect(this.stems[k].gain); n.start(r.next / rate);
+          r.nodes.add(n); n.onended = () => { n.disconnect(); r.nodes.delete(n); };
+        });
+        r.parts.push({ when: r.next / rate, pos: r.at / rate, len: len / rate });
+        r.next += len; r.at += len;
+        if (r.at >= b) { if (this.loop) r.at = a; else r.full = true; }
+      }
+    } catch (e) {
+      if (this.run === r) { this.pause(); tell("Non riesco più a leggere gli stems: scegli di nuovo i file.", true); }
+    }
+    r.busy = false;
   }
   halt() {
-    this.pos = this.currentTime; this.t0 = null;
-    const old = this.sources; this.sources = [];
-    for (const n of old) { n.stop(); n.disconnect(); }
+    this.pos = this.currentTime;
+    const r = this.run; this.run = null;
+    if (r) for (const n of r.nodes) { n.onended = null; n.stop(); n.disconnect(); }
   }
   finish() { this.halt(); this.pos = this.duration; this.paused = this.ended = true; this.dispatchEvent(new Event("pause")); this.dispatchEvent(new Event("ended")); }
   async play() {
@@ -700,7 +788,7 @@ class StemPlayer extends EventTarget {
     this.paused = true; this.turn++; this.halt();
     this.dispatchEvent(new Event("pause"));
   }
-  close() { this.pause(); this.ctx.close(); }
+  close() { this.pause(); clearInterval(this.timer); this.ctx.close(); }
 }
 let audio = $("audio"), opening = 0;   // <audio> per un file solo, StemPlayer per gli stems
 let song = null;        // { id, a, b, loop, marks: [{ t, n, bank }], stems }, salvato per ogni brano
@@ -780,7 +868,7 @@ async function play() {
 function tick() {
   if (!song) return;
   if (!audio.paused) {
-    if (looping() && audio.currentTime >= song.b && !scrub) audio.currentTime = song.a;
+    if (looping() && !audio.setLoop && audio.currentTime >= song.b && !scrub) audio.currentTime = song.a;
     if (!scrub) follow();
   }
   if (!scrub) $("seek").value = audio.currentTime;
@@ -788,6 +876,7 @@ function tick() {
 }
 function drawSong() {
   if (!song) return;
+  audio.setLoop?.(looping() ? [song.a, song.b] : null);
   const on = !audio.paused || starting, pct = t => 100 * t / audio.duration + "%";
   $("play").textContent = on ? "Pausa" : "Play";
   for (const [id, v] of [["ta", song.a], ["tb", song.b]]) { $(id).value = clock(v); $(id).removeAttribute("aria-invalid"); }
@@ -883,17 +972,22 @@ function stemNames(files) {
   return { title: full[0].slice(0, k).replace(/[\s_\-.(]+$/, "") || "Stems", names: short.every(Boolean) ? short : full };
 }
 async function openStems(files) {
-  const mine = opening, ctx = new AudioContext(), stems = [];
+  const mine = opening, stems = [];
   files.sort((x, y) => x.name.localeCompare(y.name));
-  const { title, names: labels } = stemNames(files);
+  const { title, names: labels } = stemNames(files), wavs = await Promise.all(files.map(f => WavStem.open(f).catch(() => null)));
+  if (mine !== opening) return;
+  // Stessa frequenza dei file, cosi' i pezzi si uniscono senza conversioni.
+  const rate = wavs.find(Boolean)?.rate ?? 44100;
+  let ctx;
+  try { ctx = new AudioContext({ sampleRate: rate }); } catch { ctx = new AudioContext(); }
   for (const [k, f] of files.entries()) {
     tell(`Leggo gli stems: ${k + 1} di ${files.length}…`);
-    let buffer = null;
-    try { buffer = await ctx.decodeAudioData(await f.arrayBuffer()); } catch {}
+    let source = wavs[k]?.rate === ctx.sampleRate ? wavs[k] : null;
+    try { source ??= new PackedStem(await ctx.decodeAudioData(await f.arrayBuffer())); } catch {}
     if (mine !== opening) { ctx.close(); return; }   // nel frattempo e' stato scelto un altro brano
-    if (!buffer) { ctx.close(); tell(`Non riesco ad aprire «${f.name}». Vanno bene MP3, WAV e AAC senza protezione; se il file è giusto, forse gli stems sono troppo pesanti per questo dispositivo.`, true); return; }
+    if (!source) { ctx.close(); tell(`Non riesco ad aprire «${f.name}». Vanno bene WAV, MP3 e AAC senza protezione; i WAV sono i più leggeri per questo dispositivo.`, true); return; }
     // Il file del Master e' il mix completo: insieme agli stems raddoppierebbe tutto.
-    stems.push({ name: labels[k], buffer, master: /(^|[^a-z])master([^a-z]|$)/i.test(labels[k]), vol: 1 });
+    stems.push({ name: labels[k], source, master: /(^|[^a-z])master([^a-z]|$)/i.test(labels[k]), vol: 1 });
   }
   for (const s of stems) s.on = !s.master;
   audio = new StemPlayer(ctx, stems);
@@ -918,9 +1012,19 @@ function drawStems(stems) {
     return row;
   }));
 }
+// iPhone: suona anche con l'interruttore del silenzioso e non lascia spegnere lo schermo durante il brano.
+let awake = null;
+async function stayAwake() {
+  try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch {}
+  try {
+    if (audio.paused) { const w = awake; awake = null; await w?.release(); }
+    else if (!awake || awake.released) awake = await navigator.wakeLock?.request("screen");
+  } catch {}
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden && song && !audio.paused) stayAwake(); });
 function listen(player) {
   player.addEventListener("ended", () => { if (song && player === audio && looping()) { audio.currentTime = song.a; audio.play().catch(() => {}); } });
-  for (const ev of ["play", "pause"]) player.addEventListener(ev, drawSong);
+  for (const ev of ["play", "pause"]) player.addEventListener(ev, () => { drawSong(); stayAwake(); });
 }
 listen(audio);
 audio.addEventListener("error", () => { if ($("audio").getAttribute("src")) tell("Questo file non si apre. Vanno bene MP3, WAV e AAC senza protezione.", true); });
