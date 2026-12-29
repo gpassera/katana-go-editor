@@ -73,6 +73,13 @@ h2 { font-size:20px; margin:28px 0 0; }
 #seek { position:absolute; left:0; top:26px; width:100%; height:40px; margin:0; appearance:none; -webkit-appearance:none; background:none; cursor:pointer; }
 #seek::-webkit-slider-runnable-track { height:40px; }
 #seek::-webkit-slider-thumb { -webkit-appearance:none; width:4px; height:40px; background:var(--accent); border-radius:2px; }
+#stems { margin-top:14px; }
+#stems .stem { display:flex; flex-wrap:wrap; gap:10px 16px; align-items:center; padding:8px 0; }
+#stems button { flex:0 1 240px; min-width:140px; text-align:left; overflow-wrap:anywhere; color:var(--dim); }
+#stems button::before { content:""; display:inline-block; width:12px; height:12px; margin-right:10px; border-radius:50%; border:1px solid #6c7480; background:#0d0e10; }
+#stems button[aria-pressed=true] { color:var(--text); border-color:var(--accent); background:#33291a; }
+#stems button[aria-pressed=true]::before { background:var(--accent); border-color:var(--accent); }
+#stems input { flex:0 1 180px; min-width:100px; }
 #marks { list-style:none; margin:4px 0 0; padding:0; }
 #marks li { display:flex; flex-wrap:wrap; gap:10px; align-items:center; padding:10px 0; border-top:1px solid var(--line); }
 #marks select { flex:1 1 200px; min-width:0; max-width:320px; }
@@ -106,12 +113,13 @@ h2 { font-size:20px; margin:28px 0 0; }
   <section id="song" aria-label="Brano">
     <h2 id="stitle">Brano</h2>
     <div class="bar">
-      <button id="pick">Scegli un brano…</button>
-      <input id="file" type="file" accept="audio/*,.mp3,.wav,.m4a,.aac" hidden>
+      <button id="pick">Scegli un brano o i suoi stems…</button>
+      <input id="file" type="file" accept="audio/*,.mp3,.wav,.m4a,.aac" multiple hidden>
       <button id="play" class="primary" hidden>Play</button>
       <span id="clock" hidden></span>
       <label id="vol" hidden>Volume brano <input id="volume" type="range" min="0" max="100" value="80"></label>
     </div>
+    <div id="stems" role="group" aria-label="Stems" hidden></div>
     <div id="deck" hidden>
       <div id="line"><div class="track"></div><div id="region"></div><div id="ticks"></div><input id="seek" type="range" min="0" step="0.01" value="0" aria-label="Posizione nel brano"></div>
       <div class="bar">
@@ -127,7 +135,7 @@ h2 { font-size:20px; margin:28px 0 0; }
       <p class="note">L'anticipo fa partire il cambio prima del punto segnato, perché il Katana:GO impiega un paio di secondi. Regolalo a orecchio.</p>
     </div>
     <audio id="audio" preload="auto"></audio>
-    <p id="sstatus" role="status">Il file resta su questo dispositivo: non viene inviato da nessuna parte.</p>
+    <p id="sstatus" role="status">Per gli stems seleziona tutti i file insieme. Restano su questo dispositivo: non vengono inviati da nessuna parte.</p>
   </section>
   <ul id="chain" aria-label="Catena effetti"></ul>
   <p class="note">Il LED accende e spegne l'effetto, il nome sottolineato apre i suoi parametri. L'ordine dei blocchi è indicativo<span id="chainno"></span>.</p>
@@ -643,8 +651,59 @@ $("copy").addEventListener("click", async () => {
 });
 
 // ---- brano: lettore, loop A-B e cambi suono
-const audio = $("audio");
-let song = null;        // { id, a, b, loop, marks: [{ t, n, bank }] }, salvato per ogni file
+// Piu' stems suonati insieme con un solo orologio. Ha gli stessi comandi di <audio>.
+class StemPlayer extends EventTarget {
+  constructor(ctx, stems) {   // stems: [{ buffer, on, vol }]
+    super();
+    Object.assign(this, { ctx, stems, paused: true, ended: false, pos: 0, t0: null, turn: 0, sources: [] });
+    this.duration = Math.max(...stems.map(s => s.buffer.duration));
+    this.out = ctx.createGain(); this.out.connect(ctx.destination);
+    for (const s of stems) { s.gain = ctx.createGain(); s.gain.gain.value = s.on ? s.vol : 0; s.gain.connect(this.out); }
+  }
+  get volume() { return this.out.gain.value; }
+  set volume(v) { this.out.gain.value = v; }
+  get currentTime() { return this.t0 === null ? this.pos : Math.min(this.duration, this.pos + Math.max(0, this.ctx.currentTime - this.t0)); }
+  set currentTime(t) {
+    const running = this.t0 !== null;
+    this.halt(); this.ended = false;
+    this.pos = Math.max(0, Math.min(t, this.duration));
+    if (running) this.launch();
+  }
+  mix(s) { s.gain.gain.setTargetAtTime(s.on ? s.vol : 0, this.ctx.currentTime, 0.01); }   // sfuma, senza scatti
+  launch() {
+    this.t0 = this.ctx.currentTime + 0.02;   // tutti partono nello stesso istante
+    this.sources = this.stems.filter(s => s.buffer.duration > this.pos).map(s => {
+      const n = this.ctx.createBufferSource();
+      n.buffer = s.buffer; n.connect(s.gain); n.start(this.t0, this.pos);
+      if (s.buffer.duration === this.duration) n.onended = () => { if (this.sources.includes(n)) this.finish(); };
+      return n;
+    });
+    if (!this.sources.length) this.finish();
+  }
+  halt() {
+    this.pos = this.currentTime; this.t0 = null;
+    const old = this.sources; this.sources = [];
+    for (const n of old) { n.stop(); n.disconnect(); }
+  }
+  finish() { this.halt(); this.pos = this.duration; this.paused = this.ended = true; this.dispatchEvent(new Event("pause")); this.dispatchEvent(new Event("ended")); }
+  async play() {
+    if (!this.paused) return;
+    if (this.ended) this.currentTime = 0;
+    this.paused = false;
+    const turn = ++this.turn;
+    this.dispatchEvent(new Event("play"));
+    await this.ctx.resume();
+    if (turn === this.turn) this.launch();
+  }
+  pause() {
+    if (this.paused) return;
+    this.paused = true; this.turn++; this.halt();
+    this.dispatchEvent(new Event("pause"));
+  }
+  close() { this.pause(); this.ctx.close(); }
+}
+let audio = $("audio"), opening = 0;   // <audio> per un file solo, StemPlayer per gli stems
+let song = null;        // { id, a, b, loop, marks: [{ t, n, bank }], stems }, salvato per ogni brano
 let lead = 2.4, applied = null, starting = false, scrub = false, url = null;
 try { lead = +(localStorage.getItem("katana-lead") ?? 2.4); } catch {}
 const clock = s => { const d = Math.round(s * 10); return Math.floor(d / 600) + ":" + String(Math.floor(d / 10) % 60).padStart(2, "0") + "." + d % 10; };
@@ -783,32 +842,88 @@ function setLoop(a, b) {
 }
 $("pick").addEventListener("click", () => $("file").click());
 $("file").addEventListener("change", () => {
-  const f = $("file").files[0];
-  if (!f) return;
-  audio.pause(); starting = false; song = null; applied = null;
-  for (const id of ["play", "clock", "deck", "vol"]) $(id).hidden = true;
-  if (url) URL.revokeObjectURL(url);
-  url = URL.createObjectURL(f); audio.src = url; audio.load();
+  const files = [...$("file").files];
+  if (!files.length) return;
   $("file").value = "";
+  audio.pause(); starting = false; song = null; applied = null; opening++;
+  for (const id of ["play", "clock", "deck", "vol", "stems"]) $(id).hidden = true;
+  if (audio !== $("audio")) audio.close();
+  audio = $("audio"); audio.removeAttribute("src");
+  if (url) URL.revokeObjectURL(url);
+  url = null;
+  if (files.length > 1) { openStems(files); return; }
+  const f = files[0];
+  url = URL.createObjectURL(f); audio.src = url; audio.load();
   tell("Apro il brano…");
   audio.onloadedmetadata = () => {
     if (!isFinite(audio.duration)) { tell("Non riesco a leggere la durata di questo file: prova a convertirlo in MP3.", true); return; }
-    const id = f.name + "|" + f.size;
-    let old = null;
-    try { old = JSON.parse(localStorage.getItem("katana-song:" + id)); } catch {}
-    song = old ?? { id, a: 0, b: audio.duration, loop: false, marks: [] };
-    $("stitle").textContent = f.name.replace(/\.[^.]+$/, ""); $("pick").textContent = "Cambia brano…";
-    $("seek").max = audio.duration;
-    for (const x of ["play", "clock", "deck"]) $(x).hidden = false;
-    audio.volume = 0.5; $("vol").hidden = audio.volume !== 0.5;   // su iPhone il volume non si puo' cambiare da qui
-    audio.volume = $("volume").value / 100;
-    drawMarks(); tick();
-    tell(old ? "Brano aperto: ho ritrovato loop e cambi suono." : "Brano aperto.");
+    opened(f.name + "|" + f.size, f.name.replace(/\.[^.]+$/, ""));
   };
 });
-audio.addEventListener("error", () => { if (audio.getAttribute("src")) tell("Questo file non si apre. Vanno bene MP3, WAV e AAC senza protezione.", true); });
-audio.addEventListener("ended", () => { if (song && looping()) { audio.currentTime = song.a; audio.play().catch(() => {}); } });
-for (const ev of ["play", "pause"]) audio.addEventListener(ev, drawSong);
+function opened(id, title, stems) {
+  let old = null;
+  try { old = JSON.parse(localStorage.getItem("katana-song:" + id)); } catch {}
+  song = old ?? { id, a: 0, b: audio.duration, loop: false, marks: [] };
+  $("stitle").textContent = title; $("pick").textContent = "Cambia brano…";
+  $("seek").max = audio.duration;
+  for (const x of ["play", "clock", "deck"]) $(x).hidden = false;
+  audio.volume = 0.5; $("vol").hidden = audio.volume !== 0.5;   // su iPhone il volume di <audio> non si puo' cambiare da qui
+  audio.volume = $("volume").value / 100;
+  if (stems) drawStems(stems);
+  drawMarks(); tick();
+  tell(old ? "Brano aperto: ho ritrovato loop e cambi suono." : "Brano aperto.");
+}
+// Toglie dai nomi dei file la parte iniziale comune: "Brano_Drums.wav" diventa "Drums".
+function stemNames(files) {
+  const full = files.map(f => f.name.replace(/\.[^.]+$/, ""));
+  let k = 0;
+  while (full.every(n => k < n.length && n[k] === full[0][k])) k++;
+  while (k && !/[\s_\-.()]/.test(full[0][k - 1])) k--;
+  const short = full.map(n => n.slice(k).replace(/^[\s_\-.()]+|[\s_\-.()]+$/g, ""));
+  return { title: full[0].slice(0, k).replace(/[\s_\-.(]+$/, "") || "Stems", names: short.every(Boolean) ? short : full };
+}
+async function openStems(files) {
+  const mine = opening, ctx = new AudioContext(), stems = [];
+  files.sort((x, y) => x.name.localeCompare(y.name));
+  const { title, names: labels } = stemNames(files);
+  for (const [k, f] of files.entries()) {
+    tell(`Leggo gli stems: ${k + 1} di ${files.length}…`);
+    let buffer = null;
+    try { buffer = await ctx.decodeAudioData(await f.arrayBuffer()); } catch {}
+    if (mine !== opening) { ctx.close(); return; }   // nel frattempo e' stato scelto un altro brano
+    if (!buffer) { ctx.close(); tell(`Non riesco ad aprire «${f.name}». Vanno bene MP3, WAV e AAC senza protezione; se il file è giusto, forse gli stems sono troppo pesanti per questo dispositivo.`, true); return; }
+    // Il file del Master e' il mix completo: insieme agli stems raddoppierebbe tutto.
+    stems.push({ name: labels[k], buffer, master: /(^|[^a-z])master([^a-z]|$)/i.test(labels[k]), vol: 1 });
+  }
+  for (const s of stems) s.on = !s.master;
+  audio = new StemPlayer(ctx, stems);
+  listen(audio);
+  opened("stems:" + files.map(f => f.name + "|" + f.size).join("/"), title, stems);
+  const master = stems.find(s => s.master && !s.on);
+  if (master) tell(`Stems aperti. «${master.name}» è spento perché è il mix completo.`);
+}
+function drawStems(stems) {
+  song.stems ??= {};
+  $("stems").hidden = false;
+  $("stems").replaceChildren(...stems.map(s => {
+    const saved = song.stems[s.name], row = document.createElement("div"), btn = document.createElement("button"), vol = document.createElement("input");
+    if (saved) { s.on = saved.on; s.vol = saved.vol; }
+    const show = () => { btn.setAttribute("aria-pressed", s.on); audio.mix(s); };
+    const store = () => { song.stems[s.name] = { on: s.on, vol: s.vol }; keep(); show(); };
+    row.className = "stem"; btn.type = "button"; btn.textContent = s.name;
+    vol.type = "range"; vol.min = 0; vol.max = 100; vol.value = s.vol * 100; vol.setAttribute("aria-label", "Volume " + s.name);
+    btn.addEventListener("click", () => { s.on = !s.on; store(); });
+    vol.addEventListener("input", () => { s.vol = vol.value / 100; store(); });
+    row.append(btn, vol); show();
+    return row;
+  }));
+}
+function listen(player) {
+  player.addEventListener("ended", () => { if (song && player === audio && looping()) { audio.currentTime = song.a; audio.play().catch(() => {}); } });
+  for (const ev of ["play", "pause"]) player.addEventListener(ev, drawSong);
+}
+listen(audio);
+audio.addEventListener("error", () => { if ($("audio").getAttribute("src")) tell("Questo file non si apre. Vanno bene MP3, WAV e AAC senza protezione.", true); });
 $("play").addEventListener("click", play);
 $("volume").addEventListener("input", () => { audio.volume = $("volume").value / 100; });
 $("seek").addEventListener("pointerdown", () => { scrub = true; });
